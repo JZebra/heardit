@@ -1,17 +1,25 @@
 #!/usr/bin/env python3
 """
-shazam-to-tidal: one-time setup for an iPhone Shortcut that recognises a song
-(Shazam's "Recognize Music" action) and adds it straight to a Tidal playlist.
+HeardIt: an iPhone Shortcut that recognises the song playing around you (iOS's
+built-in Shazam "Recognize Music" action) and adds it to a TIDAL playlist.
 
-Everything runs on the phone afterwards; this script is only needed to:
-  1. log in to Tidal once (OAuth 2.1 + PKCE) and get a refresh token,
-  2. find or create the target playlist,
-  3. write a signed .shortcut file with those values baked in.
+Two ways to set it up:
 
-Commands:
-  python3 shazam_to_tidal.py setup        # interactive, does all of the above
-  python3 shazam_to_tidal.py add "QUERY"  # test: search Tidal and add the top hit
-  python3 shazam_to_tidal.py build        # rebuild the .shortcut from config.json
+  Shared (for everyone, no Mac or developer account needed):
+    the setup page in docs/ logs the user in to TIDAL and gives them a setup
+    code; the generic docs/HeardIt.shortcut asks for that code when added.
+    This script builds that generic file:
+      python3 shazam_to_tidal.py build-shared
+
+  Personal (your own TIDAL developer app, values baked into the Shortcut):
+      python3 shazam_to_tidal.py setup        # log in, pick playlist, build
+      python3 shazam_to_tidal.py build        # rebuild from config.json
+
+Testing:
+      python3 shazam_to_tidal.py add "QUERY"  # same requests the Shortcut makes
+      python3 shazam_to_tidal.py code         # setup code for config.json
+      python3 shazam_to_tidal.py build-shared --test   # takes text input, runnable
+                                                       # with `shortcuts run`
 
 Only the Python standard library is used (works with macOS's /usr/bin/python3).
 """
@@ -42,10 +50,17 @@ SCOPES = "playlists.read playlists.write search.read user.read"
 PORT = 8765
 REDIRECT_URI = "http://localhost:%d/callback" % PORT
 
+APP_NAME = "HeardIt"
+# Where the setup page (docs/) is published; shown to users in the Shortcut.
+SITE_URL = "https://jzebra.github.io/heardit/"
+
 HERE = Path(__file__).resolve().parent
 CONFIG_PATH = HERE / "config.json"
-SHORTCUT_NAME = "Shazam to Tidal"
-SHORTCUT_PATH = HERE / (SHORTCUT_NAME + ".shortcut")
+SHORTCUT_NAME = APP_NAME
+SHORTCUT_PATH = HERE / (SHORTCUT_NAME + ".shortcut")              # personal, gitignored
+SHARED_SHORTCUT_PATH = HERE / "docs" / (APP_NAME + ".shortcut")   # generic, committed
+# Settings the Shortcut needs; also the keys of the setup code's JSON.
+CONFIG_KEYS = ("client_id", "refresh_token", "playlist_id", "playlist_name", "country")
 
 
 # --------------------------------------------------------------------------
@@ -232,14 +247,14 @@ def create_playlist(token, name):
 
 # include=tracks is required: without it the searchResults resource comes back
 # with no relationships, i.e. no track ids. The query must stay last because
-# the Shortcut appends the URL-encoded "Title Artist" to this prefix.
-SEARCH_PREFIX = API + "/searchResults?countryCode={country}&include=tracks&filter%5Bquery%5D="
+# the Shortcut appends the URL-encoded "Title Artist".
+# (The old /searchResults/{query}/... form now returns 400 INVALID_RESOURCE_ID.)
+SEARCH_BASE = API + "/searchResults?countryCode="
+SEARCH_QUERY = "&include=tracks&filter%5Bquery%5D="
 
 
 def search_url(query, country):
-    # The searchResults id is opaque now; /searchResults/{query}/... returns
-    # 400 INVALID_RESOURCE_ID. Search by filter[query] instead.
-    return SEARCH_PREFIX.format(country=country) + urllib.parse.quote(query, safe="")
+    return SEARCH_BASE + country + SEARCH_QUERY + urllib.parse.quote(query, safe="")
 
 
 def search_track(token, query, country):
@@ -265,6 +280,13 @@ def add_to_playlist(token, playlist_id, track_id):
                        "data": [{"id": track_id, "type": "tracks"}],
                        "meta": {"onDuplicates": "SKIP"},
                    })
+
+
+def setup_code(cfg):
+    """The same code the setup web page produces: base64(JSON of CONFIG_KEYS)."""
+    payload = {k: cfg[k] for k in CONFIG_KEYS}
+    raw = json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode()
+    return base64.b64encode(raw).decode()
 
 
 # --------------------------------------------------------------------------
@@ -315,6 +337,10 @@ def action(ident, **params):
             "WFWorkflowActionParameters": params}
 
 
+def new_uuid():
+    return str(uuid.uuid4()).upper()
+
+
 def get_key(action_uuid, input_att, key):
     return action("getvalueforkey", UUID=action_uuid, WFDictionaryKey=key,
                   WFGetDictionaryValueType="Value", WFInput=var(input_att))
@@ -322,89 +348,127 @@ def get_key(action_uuid, input_att, key):
 
 def if_cond(subject_att, condition, then_actions):
     """If <subject> has any value (100) / does not have any value (101): ... End If"""
-    gid = str(uuid.uuid4()).upper()
+    gid = new_uuid()
     return ([action("conditional", GroupingIdentifier=gid, WFControlFlowMode=0,
                     WFCondition=condition, WFInput={"Type": "Variable", "Variable": var(subject_att)})]
             + then_actions
-            + [action("conditional", GroupingIdentifier=gid, WFControlFlowMode=2,
-                      UUID=str(uuid.uuid4()).upper())])
-
-
-def if_no_value(subject_att, then_actions):
-    return if_cond(subject_att, 101, then_actions)
+            + [action("conditional", GroupingIdentifier=gid, WFControlFlowMode=2, UUID=new_uuid())])
 
 
 def notify(title, *body):
-    return action("notification", WFNotificationActionTitle=text(title),
+    title = title if isinstance(title, tuple) else (title,)
+    return action("notification", WFNotificationActionTitle=text(*title),
                   WFNotificationActionBody=text(*body), WFNotificationActionSound=True)
 
 
-def build_shortcut_plist(cfg):
-    U = lambda: str(uuid.uuid4()).upper()
-    shazam, query, enc, tok, at, srch, sdict, serr, body, add, adict, errs = (U() for _ in range(12))
+def stop_and_output(*parts):
+    return action("output", WFOutput=text(*parts), WFNoOutputSurfaceBehavior="Respond")
 
-    media = out(shazam, "Shazam Media")
-    title = out(shazam, "Shazam Media", "Title")
-    artist = out(shazam, "Shazam Media", "Artist")
-    bearer = ("Bearer ", out(at, "Dictionary Value"))
 
-    acts = []
-    # 1. Listen and recognise (same engine as the Shazam app / Control Center).
-    acts.append(action("shazamMedia", UUID=shazam,
-                       WFShazamMediaActionShowWhenRun=True,
-                       WFShazamMediaActionErrorIfNotRecognized=False))
-    acts += if_no_value(media, [notify("No song recognised", "Try again a bit closer to the music."),
-                                action("exit")])
+def build_shortcut_plist(cfg=None, shared=False, test=False):
+    """
+    personal (default): cfg values are baked into the actions.
+    shared:  values come from a setup code asked for on import (Import Question),
+             so one signed file works for everyone.
+    test:    the search text comes from Shortcut Input instead of listening, and
+             the result is returned as output, so it can be run with
+             `shortcuts run NAME --input-path q.txt --output-path out.txt`.
+    """
+    acts, questions = [], []
 
-    # 2. Build the search text "Title Artist" and URL-encode it.
-    acts.append(action("gettext", UUID=query, WFTextActionText=text(title, " ", artist)))
+    def fail(title, *body):
+        if test:
+            # Notify too: `shortcuts run` doesn't always capture output that's
+            # returned from inside an If block.
+            return [notify("TEST FAILED: " + title, *body),
+                    stop_and_output("FAILED: ", title, " | ", *body)]
+        return [notify(title, *body), action("exit")]
+
+    # 1. Settings: literals, or decoded from the setup code.
+    if shared:
+        code, clean, dec, cdict = (new_uuid() for _ in range(4))
+        acts.append(action("gettext", UUID=code, WFTextActionText=text("")))
+        questions.append({"ActionIndex": 0, "Category": "Parameter", "DefaultValue": "",
+                          "ParameterKey": "WFTextActionText",
+                          "Text": "Paste your setup code from %s" % SITE_URL})
+        acts.append(action("text.replace", UUID=clean, WFInput=text(out(code, "Text")),
+                           WFReplaceTextFind=r"\s+", WFReplaceTextReplace="",
+                           WFReplaceTextRegularExpression=True))
+        acts.append(action("base64encode", UUID=dec, WFEncodeMode="Decode",
+                           WFInput=var(out(clean, "Updated Text"))))
+        acts.append(action("detect.dictionary", UUID=cdict, WFInput=var(out(dec, "Base64 Encoded"))))
+        V = {}
+        for k in CONFIG_KEYS:
+            u = new_uuid()
+            acts.append(get_key(u, out(cdict, "Dictionary"), k))
+            V[k] = out(u, "Dictionary Value")
+        acts += if_cond(V["refresh_token"], 101, fail(
+            "%s needs a setup code" % APP_NAME,
+            "Get one at %s, then delete this shortcut and add it again." % SITE_URL))
+    else:
+        V = {k: cfg[k] for k in CONFIG_KEYS}
+
+    # 2. What to search for: the recognised song, or (test) the input text.
+    query = new_uuid()
+    if test:
+        acts.append(action("gettext", UUID=query, WFTextActionText=text({"Type": "ExtensionInput"})))
+        label = (out(query, "Text"),)
+    else:
+        shazam = new_uuid()
+        # Same engine as the Shazam app / Control Center Music Recognition.
+        acts.append(action("shazamMedia", UUID=shazam,
+                           WFShazamMediaActionShowWhenRun=True,
+                           WFShazamMediaActionErrorIfNotRecognized=False))
+        acts += if_cond(out(shazam, "Shazam Media"), 101,
+                        fail("No song recognised", "Try again a bit closer to the music."))
+        title = out(shazam, "Shazam Media", "Title")
+        artist = out(shazam, "Shazam Media", "Artist")
+        acts.append(action("gettext", UUID=query, WFTextActionText=text(title, " ", artist)))
+        label = (title, " — ", artist)
+    enc = new_uuid()
     acts.append(action("urlencode", UUID=enc, WFEncodeMode="Encode",
                        WFInput=text(out(query, "Text"))))
 
     # 3. Exchange the long-lived refresh token for a 24h access token.
+    tok, at = new_uuid(), new_uuid()
     acts.append(action("downloadurl", UUID=tok, WFURL=TOKEN_URL, WFHTTPMethod="POST",
                        ShowHeaders=True, WFHTTPBodyType="Form",
                        WFFormValues=dict_field([("grant_type", "refresh_token"),
-                                                ("refresh_token", cfg["refresh_token"]),
-                                                ("client_id", cfg["client_id"])])))
-    acts.append(action("getvalueforkey", UUID=at, WFDictionaryKey="access_token",
-                       WFGetDictionaryValueType="Value",
-                       WFInput=var(out(tok, "Contents of URL"))))
-    acts += if_no_value(out(at, "Dictionary Value"),
-                        [notify("Tidal login failed", out(tok, "Contents of URL")), action("exit")])
+                                                ("refresh_token", V["refresh_token"]),
+                                                ("client_id", V["client_id"])])))
+    acts.append(get_key(at, out(tok, "Contents of URL"), "access_token"))
+    acts += if_cond(out(at, "Dictionary Value"), 101,
+                    fail("TIDAL login failed", out(tok, "Contents of URL")))
+    bearer = ("Bearer ", out(at, "Dictionary Value"))
 
-    # 4. Search Tidal, take the top track:
-    #    data[0].relationships.tracks.data[0].id
+    # 4. Search TIDAL and take the top track: data[0].relationships.tracks.data[0].id
+    srch, sdict, serr = new_uuid(), new_uuid(), new_uuid()
     acts.append(action("downloadurl", UUID=srch, WFHTTPMethod="GET", ShowHeaders=True,
-                       WFURL=text(SEARCH_PREFIX.format(country=cfg["country"]),
-                                  out(enc, "URL Encoded Text")),
-                       WFHTTPHeaders=dict_field([("Authorization", bearer),
-                                                 ("Accept", JSONAPI)])))
-    # Tidal answers application/vnd.api+json; coerce it to a dictionary explicitly.
+                       WFURL=text(SEARCH_BASE, V["country"], SEARCH_QUERY, out(enc, "URL Encoded Text")),
+                       WFHTTPHeaders=dict_field([("Authorization", bearer), ("Accept", JSONAPI)])))
+    # TIDAL answers application/vnd.api+json; coerce it to a dictionary explicitly.
     acts.append(action("detect.dictionary", UUID=sdict, WFInput=var(out(srch, "Contents of URL"))))
     acts.append(get_key(serr, out(sdict, "Dictionary"), "errors"))
     acts += if_cond(out(serr, "Dictionary Value"), 100,
-                    [notify("Tidal search failed", out(srch, "Contents of URL")), action("exit")])
+                    fail("TIDAL search failed", out(srch, "Contents of URL")))
     prev = out(sdict, "Dictionary")
     for step in ["data", 0, "relationships", "tracks", "data", 0, "id"]:
-        u = U()
+        u = new_uuid()
         if step == 0:
-            acts.append(action("getitemfromlist", UUID=u, WFItemSpecifier="First Item",
-                               WFInput=var(prev)))
+            acts.append(action("getitemfromlist", UUID=u, WFItemSpecifier="First Item", WFInput=var(prev)))
             prev = out(u, "Item from List")
         else:
             acts.append(get_key(u, prev, step))
             prev = out(u, "Dictionary Value")
     track_id = prev
-    acts += if_cond(track_id, 101,
-                    [notify("Not found on Tidal", title, " — ", artist), action("exit")])
+    acts += if_cond(track_id, 101, fail("Not found on TIDAL", *label))
 
     # 5. Add it to the playlist (skip if it's already there).
+    body, add, adict, errs = (new_uuid() for _ in range(4))
     acts.append(action("gettext", UUID=body, WFTextActionText=text(
-        '{"data":[{"id":"', track_id,
-        '","type":"tracks"}],"meta":{"onDuplicates":"SKIP"}}')))
+        '{"data":[{"id":"', track_id, '","type":"tracks"}],"meta":{"onDuplicates":"SKIP"}}')))
     acts.append(action("downloadurl", UUID=add, WFHTTPMethod="POST", ShowHeaders=True,
-                       WFURL="%s/playlists/%s/relationships/items" % (API, cfg["playlist_id"]),
+                       WFURL=text(API + "/playlists/", V["playlist_id"], "/relationships/items"),
                        WFHTTPHeaders=dict_field([("Authorization", bearer),
                                                  ("Content-Type", JSONAPI),
                                                  ("Accept", JSONAPI)]),
@@ -412,14 +476,19 @@ def build_shortcut_plist(cfg):
     acts.append(action("detect.dictionary", UUID=adict, WFInput=var(out(add, "Contents of URL"))))
     acts.append(get_key(errs, out(adict, "Dictionary"), "errors"))
 
-    # 6. Tell the user what happened.
-    gid = U()
+    # 6. Report.
+    gid = new_uuid()
     acts.append(action("conditional", GroupingIdentifier=gid, WFControlFlowMode=0, WFCondition=100,
                        WFInput={"Type": "Variable", "Variable": var(out(errs, "Dictionary Value"))}))
-    acts.append(notify("Couldn't add to Tidal", out(add, "Contents of URL")))
+    acts += fail("Couldn't add to TIDAL", out(add, "Contents of URL"))
     acts.append(action("conditional", GroupingIdentifier=gid, WFControlFlowMode=1))
-    acts.append(notify("Added to %s" % cfg["playlist_name"], title, " — ", artist))
-    acts.append(action("conditional", GroupingIdentifier=gid, WFControlFlowMode=2, UUID=U()))
+    if test:
+        acts.append(notify(("TEST OK: added to ", V["playlist_name"]), *label))
+        acts.append(stop_and_output("ADDED ", track_id, " to ", V["playlist_name"], " | ",
+                                    out(add, "Contents of URL")))
+    else:
+        acts.append(notify(("Added to ", V["playlist_name"]), *label))
+    acts.append(action("conditional", GroupingIdentifier=gid, WFControlFlowMode=2, UUID=new_uuid()))
 
     return {
         "WFWorkflowActions": acts,
@@ -428,30 +497,35 @@ def build_shortcut_plist(cfg):
         "WFWorkflowMinimumClientVersionString": "900",
         "WFWorkflowIcon": {"WFWorkflowIconStartColor": 4282601983,
                            "WFWorkflowIconGlyphNumber": 59446},
-        "WFWorkflowImportQuestions": [],
-        "WFWorkflowInputContentItemClasses": [],
-        "WFWorkflowOutputContentItemClasses": [],
+        "WFWorkflowImportQuestions": questions,
+        "WFWorkflowInputContentItemClasses": (["WFStringContentItem", "WFGenericFileContentItem"]
+                                              if test else []),
+        "WFWorkflowOutputContentItemClasses": ["WFStringContentItem"] if test else [],
         "WFWorkflowTypes": [],
         "WFQuickActionSurfaces": [],
-        "WFWorkflowHasShortcutInputVariables": False,
+        "WFWorkflowHasShortcutInputVariables": test,
         "WFWorkflowHasOutputFallback": False,
     }
 
 
-def build_shortcut(cfg):
-    unsigned = HERE / ".unsigned.shortcut"
+def build_shortcut(cfg, out_path, shared=False, test=False):
+    """Write a signed .shortcut. The file name (minus extension) becomes its name on import."""
+    out_path = Path(out_path)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    unsigned = out_path.with_name(".unsigned-" + out_path.name)
     with open(unsigned, "wb") as f:
-        plistlib.dump(build_shortcut_plist(cfg), f, fmt=plistlib.FMT_BINARY)
+        plistlib.dump(build_shortcut_plist(cfg, shared=shared, test=test), f, fmt=plistlib.FMT_BINARY)
     try:
         subprocess.run(["shortcuts", "sign", "--mode", "anyone",
-                        "--input", str(unsigned), "--output", str(SHORTCUT_PATH)],
+                        "--input", str(unsigned), "--output", str(out_path)],
                        check=True, capture_output=True, text=True)
     except subprocess.CalledProcessError as e:
         sys.exit("Signing failed (needs macOS and an iCloud sign-in):\n%s" % (e.stderr or e.stdout))
     finally:
         unsigned.unlink(missing_ok=True)
-    os.chmod(SHORTCUT_PATH, 0o600)
-    return SHORTCUT_PATH
+    # The shared file holds no secrets; a personal one holds your refresh token.
+    os.chmod(out_path, 0o644 if shared else 0o600)
+    return out_path
 
 
 # --------------------------------------------------------------------------
@@ -460,7 +534,7 @@ def build_shortcut(cfg):
 
 def cmd_setup(args):
     cfg = json.loads(CONFIG_PATH.read_text()) if CONFIG_PATH.exists() else {}
-    print("Shazam -> Tidal setup\n")
+    print("%s personal setup (your own TIDAL developer app)\n" % APP_NAME)
     print("You need a (free) app at https://developer.tidal.com/dashboard with:")
     print("  - Redirect URI:  %s" % args.redirect_uri)
     print("  - Scopes:        %s\n" % SCOPES)
@@ -493,7 +567,7 @@ def cmd_setup(args):
     cfg.update(playlist_id=pid, playlist_name=name)
     save_config(cfg)
 
-    path = build_shortcut(cfg)
+    path = build_shortcut(cfg, SHORTCUT_PATH)
     print("\nDone. Shortcut written to:\n  %s\n" % path)
     print("Next: AirDrop that file to your iPhone, tap 'Add Shortcut', then set")
     print("Settings > Action Button > Shortcut > '%s'." % SHORTCUT_NAME)
@@ -515,7 +589,42 @@ def cmd_add(args):
 
 
 def cmd_build(args):
-    print("Shortcut written to %s" % build_shortcut(load_config()))
+    path = HERE / (APP_NAME + " Test.shortcut") if args.test else SHORTCUT_PATH
+    print("Shortcut written to %s" % build_shortcut(load_config(), path, test=args.test))
+
+
+def cmd_build_shared(args):
+    if args.test:
+        path = build_shortcut(None, HERE / (APP_NAME + " Shared Test.shortcut"), shared=True, test=True)
+    else:
+        path = build_shortcut(None, SHARED_SHORTCUT_PATH, shared=True)
+    print("Shortcut written to %s" % path)
+
+
+def cmd_code(args):
+    print(setup_code(load_config()))
+
+
+def cmd_serve(args):
+    """Serve docs/ locally. /callback is the page itself, so the redirect URI
+    http://localhost:8765/callback (registered on the TIDAL app) works for testing."""
+    docs = str(HERE / "docs")
+
+    class Handler(http.server.SimpleHTTPRequestHandler):
+        def __init__(self, *a, **kw):
+            super().__init__(*a, directory=docs, **kw)
+
+        def do_GET(self):
+            parsed = urllib.parse.urlparse(self.path)
+            if parsed.path == "/callback":
+                self.path = "/index.html" + ("?" + parsed.query if parsed.query else "")
+            return super().do_GET()
+
+        def log_message(self, *a):
+            pass
+
+    print("Setup page: %s  (Ctrl-C to stop)" % REDIRECT_URI, flush=True)
+    http.server.ThreadingHTTPServer(("127.0.0.1", PORT), Handler).serve_forever()
 
 
 def main():
@@ -532,8 +641,16 @@ def main():
     a = sub.add_parser("add", help="search Tidal and add the top hit (test)")
     a.add_argument("query")
     a.set_defaults(func=cmd_add)
-    b = sub.add_parser("build", help="rebuild the .shortcut from config.json")
+    b = sub.add_parser("build", help="rebuild your personal .shortcut from config.json")
+    b.add_argument("--test", action="store_true", help="text-input variant for `shortcuts run`")
     b.set_defaults(func=cmd_build)
+    bs = sub.add_parser("build-shared", help="build the generic docs/%s.shortcut" % APP_NAME)
+    bs.add_argument("--test", action="store_true", help="text-input variant for `shortcuts run`")
+    bs.set_defaults(func=cmd_build_shared)
+    c = sub.add_parser("code", help="print a setup code for config.json (for testing)")
+    c.set_defaults(func=cmd_code)
+    sv = sub.add_parser("serve", help="serve the setup page at %s for testing" % REDIRECT_URI)
+    sv.set_defaults(func=cmd_serve)
     args = p.parse_args()
     try:
         args.func(args)

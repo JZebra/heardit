@@ -1,4 +1,7 @@
 # Contains your Tidal refresh token — never commit or share
 config.json
 *.shortcut
+# ...except the generic shared Shortcut, which holds no secrets
+!docs/*.shortcut
 __pycache__/
+.claude/

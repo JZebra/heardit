@@ -1,0 +1,376 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="referrer" content="no-referrer">
+<title>HeardIt: save songs you hear to TIDAL</title>
+<meta name="description" content="Press your iPhone's Action button and the song playing around you is added to a TIDAL playlist.">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main>
+  <header>
+    <h1>HeardIt</h1>
+    <p>Press your iPhone's Action button and the song playing around you is added to a playlist in your <span class="tidal">TIDAL</span> account.</p>
+  </header>
+
+  <p id="desktop-hint" class="muted hidden">Tip: it's easiest to do this on your iPhone. Open this page in Safari there.</p>
+
+  <section class="card" id="step-login">
+    <h2><span class="step">1</span>Log in with <span class="tidal">TIDAL</span></h2>
+    <p class="muted">You sign in on TIDAL's own page. HeardIt never sees your password.</p>
+    <button id="login-btn" type="button">Log in with TIDAL</button>
+    <div id="login-status" class="status"></div>
+  </section>
+
+  <section class="card locked" id="step-playlist">
+    <h2><span class="step">2</span>Choose a playlist</h2>
+    <p class="muted">Recognised songs are added here. Pick one of yours or make a new one.</p>
+    <div id="playlist-form" class="hidden">
+      <label for="playlist-select">Playlist</label>
+      <select id="playlist-select"></select>
+      <div id="new-name-wrap">
+        <label for="new-name">New playlist name</label>
+        <input id="new-name" type="text" maxlength="250" autocomplete="off">
+      </div>
+      <button id="code-btn" type="button">Create my setup code</button>
+    </div>
+    <div id="playlist-status" class="status"></div>
+  </section>
+
+  <section class="card locked" id="step-code">
+    <h2><span class="step">3</span>Copy your setup code</h2>
+    <div id="code-wrap" class="hidden">
+      <textarea id="code" readonly aria-label="Setup code"></textarea>
+      <button id="copy-btn" type="button">Copy code</button>
+      <p class="muted">This code lets the shortcut add songs to your TIDAL playlists. Keep it private, as you would a password. It isn't stored anywhere except in the shortcut on your phone.</p>
+    </div>
+  </section>
+
+  <section class="card locked" id="step-shortcut">
+    <h2><span class="step">4</span>Add the shortcut</h2>
+    <div id="shortcut-wrap" class="hidden">
+      <a class="button" id="shortcut-link" href="HeardIt.shortcut" download>Get the HeardIt shortcut</a>
+      <ol>
+        <li>Open the downloaded file and tap <b>Add Shortcut</b>.</li>
+        <li>When it asks, paste your setup code.</li>
+        <li>Run <b>HeardIt</b> once from the Shortcuts app while music plays. Allow the microphone, and choose <b>Always Allow</b> when it asks to connect to TIDAL.</li>
+      </ol>
+    </div>
+  </section>
+
+  <section class="card locked" id="step-button">
+    <h2><span class="step">5</span>Put it on the Action button</h2>
+    <div id="button-wrap" class="hidden">
+      <p>Settings → <b>Action Button</b> → swipe to <b>Shortcut</b> → choose <b>HeardIt</b>.</p>
+      <p class="muted">No Action button? Add it to Control Center, or set it as Back Tap (Settings → Accessibility → Touch → Back Tap).</p>
+      <button id="restart-btn" class="secondary" type="button">Start over</button>
+    </div>
+  </section>
+
+  <footer>
+    <p>Works with <a class="tidal" href="https://tidal.com" rel="noopener">TIDAL</a>. HeardIt is an independent project, not affiliated with or endorsed by TIDAL or Apple. Song recognition is done by Shazam, built into iOS.</p>
+    <p><a href="privacy.html">Privacy policy</a> · <a href="https://github.com/JZebra/heardit" rel="noopener">Source code</a></p>
+  </footer>
+</main>
+
+<script>
+"use strict";
+// ---- Settings -------------------------------------------------------------
+// The Client ID of the HeardIt app on developer.tidal.com. It is public by
+// design: this login (OAuth 2.1 authorization code + PKCE) uses no secret.
+const CLIENT_ID = "T7EUg1wQhGX4MYsy";
+const SCOPES = "playlists.read playlists.write search.read user.read";
+const DEFAULT_PLAYLIST = "HeardIt";
+
+const AUTH_URL = "https://login.tidal.com/authorize";
+const TOKEN_URL = "https://auth.tidal.com/v1/oauth2/token";
+const API = "https://openapi.tidal.com/v2";
+const JSONAPI = "application/vnd.api+json";
+
+// Must match a redirect URI registered on the TIDAL app exactly.
+const REDIRECT_URI = location.origin + location.pathname.replace(/index\.html$/, "");
+
+// Held in memory only; never written to storage or sent anywhere but TIDAL.
+const session = { accessToken: null, refreshToken: null, country: "US", playlists: [] };
+
+const $ = (id) => document.getElementById(id);
+
+function setStatus(id, msg, kind) {
+  const el = $(id);
+  el.textContent = msg || "";
+  el.className = "status" + (kind ? " " + kind : "");
+}
+
+function unlock(stepId, wrapId) {
+  $(stepId).classList.remove("locked");
+  if (wrapId) $(wrapId).classList.remove("hidden");
+}
+
+function markDone(stepId) { $(stepId).classList.add("done"); }
+
+// ---- PKCE login -----------------------------------------------------------
+function b64url(bytes) {
+  let s = "";
+  bytes.forEach((b) => (s += String.fromCharCode(b)));
+  return btoa(s).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+// Plain SHA-256 for browsers without crypto.subtle. Some, Safari included,
+// only provide it on https pages, which breaks testing on http://localhost.
+function sha256Fallback(bytes) {
+  const K = new Uint32Array([
+    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+    0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+    0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+    0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+    0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+    0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+    0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2]);
+  const H = new Uint32Array([0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
+                             0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19]);
+  const len = bytes.length;
+  const padded = new Uint8Array(((len + 9 + 63) >> 6) << 6);
+  padded.set(bytes);
+  padded[len] = 0x80;
+  const view = new DataView(padded.buffer);
+  view.setUint32(padded.length - 4, len * 8);   // message length in bits (fine for < 512 MB)
+  const w = new Uint32Array(64);
+  const rotr = (x, n) => (x >>> n) | (x << (32 - n));
+  for (let off = 0; off < padded.length; off += 64) {
+    for (let i = 0; i < 16; i++) w[i] = view.getUint32(off + i * 4);
+    for (let i = 16; i < 64; i++) {
+      const s0 = rotr(w[i - 15], 7) ^ rotr(w[i - 15], 18) ^ (w[i - 15] >>> 3);
+      const s1 = rotr(w[i - 2], 17) ^ rotr(w[i - 2], 19) ^ (w[i - 2] >>> 10);
+      w[i] = (w[i - 16] + s0 + w[i - 7] + s1) >>> 0;
+    }
+    let [a, b, c, d, e, f, g, h] = H;
+    for (let i = 0; i < 64; i++) {
+      const t1 = (h + (rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25)) + ((e & f) ^ (~e & g)) + K[i] + w[i]) >>> 0;
+      const t2 = ((rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22)) + ((a & b) ^ (a & c) ^ (b & c))) >>> 0;
+      h = g; g = f; f = e; e = (d + t1) >>> 0; d = c; c = b; b = a; a = (t1 + t2) >>> 0;
+    }
+    H[0] += a; H[1] += b; H[2] += c; H[3] += d; H[4] += e; H[5] += f; H[6] += g; H[7] += h;
+  }
+  const outBytes = new Uint8Array(32);
+  const outView = new DataView(outBytes.buffer);
+  H.forEach((v, i) => outView.setUint32(i * 4, v));
+  return outBytes;
+}
+
+async function sha256(bytes) {
+  if (window.crypto && crypto.subtle) {
+    return new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+  }
+  return sha256Fallback(bytes);
+}
+
+async function startLogin() {
+  const verifier = b64url(crypto.getRandomValues(new Uint8Array(48)));
+  const digest = await sha256(new TextEncoder().encode(verifier));
+  const state = b64url(crypto.getRandomValues(new Uint8Array(16)));
+  // Needed only to finish this one login; removed as soon as we return.
+  sessionStorage.setItem("heardit-pkce", JSON.stringify({ verifier, state }));
+  location.assign(AUTH_URL + "?" + new URLSearchParams({
+    response_type: "code",
+    client_id: CLIENT_ID,
+    redirect_uri: REDIRECT_URI,
+    scope: SCOPES,
+    code_challenge_method: "S256",
+    code_challenge: b64url(new Uint8Array(digest)),
+    state,
+  }));
+}
+
+async function finishLogin(params) {
+  const saved = JSON.parse(sessionStorage.getItem("heardit-pkce") || "null");
+  sessionStorage.removeItem("heardit-pkce");
+  history.replaceState(null, "", REDIRECT_URI); // drop ?code= from the address bar
+
+  if (params.get("error")) {
+    throw new Error(params.get("error_description") || params.get("error"));
+  }
+  if (!saved || params.get("state") !== saved.state) {
+    throw new Error("This login link has expired. Please log in again.");
+  }
+  const resp = await fetch(TOKEN_URL, {
+    method: "POST",
+    body: new URLSearchParams({
+      grant_type: "authorization_code",
+      client_id: CLIENT_ID,
+      code: params.get("code"),
+      redirect_uri: REDIRECT_URI,
+      code_verifier: saved.verifier,
+    }),
+  });
+  const tok = await resp.json().catch(() => ({}));
+  if (!resp.ok || !tok.refresh_token) {
+    throw new Error(tok.error_description || tok.error || "TIDAL login failed (" + resp.status + ").");
+  }
+  return tok;
+}
+
+// ---- TIDAL API --------------------------------------------------------------
+async function api(path, { method = "GET", body } = {}) {
+  const headers = { Authorization: "Bearer " + session.accessToken, Accept: JSONAPI };
+  if (body) headers["Content-Type"] = JSONAPI;
+  const resp = await fetch(path.startsWith("http") ? path : API + path, {
+    method, headers, body: body ? JSON.stringify(body) : undefined,
+  });
+  const doc = await resp.json().catch(() => null);
+  if (!resp.ok) {
+    const e = doc && doc.errors && doc.errors[0];
+    throw new Error((e && (e.detail || e.code)) || "TIDAL request failed (" + resp.status + ").");
+  }
+  return doc;
+}
+
+async function loadPlaylists() {
+  const all = [];
+  let url = "/playlists?" + new URLSearchParams({ countryCode: session.country, "filter[owners.id]": "me" });
+  for (let page = 0; url && page < 10; page++) {
+    const doc = await api(url);
+    for (const p of doc.data || []) {
+      all.push({ id: p.id, name: (p.attributes && p.attributes.name) || "Untitled" });
+    }
+    url = doc.links && doc.links.next;
+  }
+  return all;
+}
+
+async function afterLogin(tok) {
+  session.accessToken = tok.access_token;
+  session.refreshToken = tok.refresh_token;
+  try {
+    const me = await api("/users/me");
+    session.country = (me.data && me.data.attributes && me.data.attributes.country) || "US";
+  } catch (_) { /* country falls back to US */ }
+
+  markDone("step-login");
+  $("login-btn").classList.add("hidden");
+  setStatus("login-status", "Logged in.", "ok");
+  unlock("step-playlist");
+  setStatus("playlist-status", "Loading your playlists…");
+  try {
+    session.playlists = await loadPlaylists();
+    setStatus("playlist-status", "");
+  } catch (e) {
+    session.playlists = [];
+    setStatus("playlist-status", "Couldn't load your playlists (" + e.message + "). You can still make a new one.", "err");
+  }
+
+  const sel = $("playlist-select");
+  sel.innerHTML = "";
+  const optNew = new Option("+ New playlist", "new");
+  sel.add(optNew);
+  for (const p of session.playlists) sel.add(new Option(p.name, p.id));
+  const existing = session.playlists.find((p) => p.name.toLowerCase() === DEFAULT_PLAYLIST.toLowerCase());
+  sel.value = existing ? existing.id : "new";
+  $("new-name").value = DEFAULT_PLAYLIST;
+  onPlaylistChange();
+  $("playlist-form").classList.remove("hidden");
+}
+
+function onPlaylistChange() {
+  $("new-name-wrap").classList.toggle("hidden", $("playlist-select").value !== "new");
+}
+
+async function choosePlaylist() {
+  const value = $("playlist-select").value;
+  if (value !== "new") {
+    return session.playlists.find((p) => p.id === value);
+  }
+  const name = $("new-name").value.trim();
+  if (!name) throw new Error("Give the new playlist a name.");
+  const same = session.playlists.find((p) => p.name.toLowerCase() === name.toLowerCase());
+  if (same) return same;
+  const doc = await api("/playlists", { method: "POST", body: { data: {
+    type: "playlists",
+    attributes: { name, description: "Songs saved with HeardIt", accessType: "UNLISTED" },
+  } } });
+  const created = { id: doc.data.id, name };
+  session.playlists.push(created);
+  return created;
+}
+
+// Setup code = base64(UTF-8 JSON). The shortcut decodes it on every run.
+function makeCode(playlist) {
+  const json = JSON.stringify({
+    client_id: CLIENT_ID,
+    refresh_token: session.refreshToken,
+    playlist_id: playlist.id,
+    playlist_name: playlist.name,
+    country: session.country,
+  });
+  let bin = "";
+  new TextEncoder().encode(json).forEach((b) => (bin += String.fromCharCode(b)));
+  return btoa(bin);
+}
+
+// ---- Wiring ---------------------------------------------------------------
+$("login-btn").addEventListener("click", () => {
+  $("login-btn").disabled = true;
+  startLogin().catch((e) => { setStatus("login-status", e.message, "err"); $("login-btn").disabled = false; });
+});
+
+$("playlist-select").addEventListener("change", onPlaylistChange);
+
+$("code-btn").addEventListener("click", async () => {
+  $("code-btn").disabled = true;
+  setStatus("playlist-status", "");
+  try {
+    const playlist = await choosePlaylist();
+    $("code").value = makeCode(playlist);
+    setStatus("playlist-status", "Songs will go to “" + playlist.name + "”.", "ok");
+    markDone("step-playlist");
+    unlock("step-code", "code-wrap");
+    unlock("step-shortcut", "shortcut-wrap");
+    unlock("step-button", "button-wrap");
+    $("step-code").scrollIntoView({ behavior: "smooth", block: "start" });
+  } catch (e) {
+    setStatus("playlist-status", e.message, "err");
+  } finally {
+    $("code-btn").disabled = false;
+  }
+});
+
+$("copy-btn").addEventListener("click", async () => {
+  const code = $("code").value;
+  try {
+    await navigator.clipboard.writeText(code);
+  } catch (_) {
+    $("code").select();
+    document.execCommand("copy");
+  }
+  $("copy-btn").textContent = "Copied";
+  markDone("step-code");
+  setTimeout(() => ($("copy-btn").textContent = "Copy code"), 2500);
+});
+
+$("restart-btn").addEventListener("click", () => location.assign(REDIRECT_URI));
+
+if (!/iPhone|iPad|iPod/.test(navigator.userAgent)) $("desktop-hint").classList.remove("hidden");
+
+// Login needs a real web address (redirects and session storage don't work in
+// file previews or data: URLs).
+if (!/^https?:$/.test(location.protocol)) {
+  $("login-btn").disabled = true;
+  setStatus("login-status", "Open this page from its web address (https://… or http://localhost) to log in. File previews can't complete a TIDAL login.", "err");
+}
+
+const params = new URLSearchParams(location.search);
+if (params.has("code") || params.has("error")) {
+  setStatus("login-status", "Finishing login…");
+  $("login-btn").disabled = true;
+  finishLogin(params)
+    .then(afterLogin)
+    .catch((e) => {
+      setStatus("login-status", e.message, "err");
+      $("login-btn").disabled = false;
+    });
+}
+</script>
+</body>
+</html>

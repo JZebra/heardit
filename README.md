@@ -1,105 +1,117 @@
-# Shazam → Tidal
+# HeardIt
 
-Press the iPhone Action button, the song playing around you is recognised, and
-it is added to a Tidal playlist straight away. A notification confirms it.
+Press your iPhone's Action button: the song playing around you is recognised
+and added to a TIDAL playlist straight away. A notification confirms it.
+
+**Set it up:** <https://jzebra.github.io/heardit/>. Takes about a minute on
+your iPhone; no Mac or developer account needed.
+
+HeardIt is an independent project, not affiliated with or endorsed by TIDAL or
+Apple. [Privacy policy](https://jzebra.github.io/heardit/privacy.html).
 
 ## Does this already exist?
 
 Not as an instant, automatic flow (checked November 2026):
 
 - **Shazam** only syncs songs it recognises to Apple Music or Spotify (the
-  "My Shazam Tracks" playlist). Tidal isn't supported.
-- **Soundiiz / TuneMyMusic** can bring Shazam history into Tidal, but only from
+  "My Shazam Tracks" playlist). TIDAL isn't supported.
+- **Soundiiz / TuneMyMusic** can bring Shazam history into TIDAL, but only from
   a CSV you download from shazam.com and import by hand, or by chaining
   periodic syncs through Spotify/Apple Music. Neither is instant.
-- No Shortcut or GitHub project was found that sends a recognised song to Tidal.
+- No Shortcut or GitHub project was found that sends a recognised song to TIDAL.
 
-## How this works
+## How it works
 
 One iOS Shortcut, no server, no extra apps:
 
 ```
 Action button
   └─ Recognize Music (Shazam, built into iOS)
-       └─ Tidal: refresh token → access token          (auth.tidal.com)
-       └─ Tidal: search "Title Artist", take top track (openapi.tidal.com)
-       └─ Tidal: add track to your playlist, skip dupes
-       └─ Notification: "Added to Shazam: Song — Artist"
+       └─ TIDAL: refresh token → access token          (auth.tidal.com)
+       └─ TIDAL: search "Title Artist", take top track (openapi.tidal.com)
+       └─ TIDAL: add track to your playlist, skip dupes
+       └─ Notification: "Added to HeardIt: Song — Artist"
 ```
 
 Songs recognised this way still show up in your Shazam app history (iOS
 syncs Music Recognition results with Shazam).
 
-`shazam_to_tidal.py` is only used once, on a Mac, to log in to Tidal and
-generate the Shortcut with your login and playlist built in.
+### Shared setup (what users do)
 
-## Setup (about 5 minutes)
+1. The setup page ([`docs/index.html`](docs/index.html), hosted on GitHub
+   Pages) logs the user in to TIDAL with OAuth 2.1 + PKCE, entirely in the
+   browser, and lets them pick or create a playlist.
+2. It produces a **setup code**: base64 of
+   `{"client_id","refresh_token","playlist_id","playlist_name","country"}`.
+3. The generic [`docs/HeardIt.shortcut`](docs/HeardIt.shortcut) asks for that
+   code when it's added (an Import Question) and decodes it on every run.
 
-### 1. Create a Tidal developer app (free)
+Every user logs in to their own TIDAL account through the one HeardIt app on
+developer.tidal.com. Its Client ID is public by design; this login type uses
+no secret. Tokens never leave the user's browser and phone.
 
-1. Go to <https://developer.tidal.com/dashboard> and log in with your normal
-   Tidal account. Accept the guidelines.
-2. **Create app**, name it something like "Shazam to Tidal".
-3. In the app's **Settings**:
-   - Add redirect URI: `http://localhost:8765/callback`
-   - Enable scopes: `playlists.read`, `playlists.write`, `search.read`, `user.read`
-4. Copy the **Client ID** from the Overview tab. You won't need the Client Secret.
+### Personal setup (your own TIDAL developer app)
 
-### 2. Run setup on your Mac
+If you'd rather not use the shared app, `shazam_to_tidal.py` builds a Shortcut
+with your own app's values built in:
 
-```bash
-cd ~/src/shazam-to-tidal
-```
+1. At <https://developer.tidal.com/dashboard>, create an app with redirect URI
+   `http://localhost:8765/callback` and scopes `playlists.read`,
+   `playlists.write`, `search.read`, `user.read`. Copy its Client ID.
+2. Run setup. It opens your browser to log in, then asks for a playlist name:
 
-```bash
-python3 shazam_to_tidal.py setup
-```
+   ```bash
+   python3 shazam_to_tidal.py setup
+   ```
 
-It asks for the Client ID, opens your browser to log in to Tidal, then asks for
-a playlist name (default **Shazam**; created if it doesn't exist). It writes
-`Shazam to Tidal.shortcut` and shows it in Finder.
+3. AirDrop the generated `HeardIt.shortcut` to your iPhone and tap
+   **Add Shortcut**.
 
-If the browser login page won't accept the localhost redirect, run
-`python3 shazam_to_tidal.py setup --paste` and paste the address you land on.
+## Maintaining the shared version
 
-Check it works before touching the phone:
+- **Rebuild the generic Shortcut** after changing the builder:
 
-```bash
-python3 shazam_to_tidal.py add "Mr. Brightside The Killers"
-```
+  ```bash
+  python3 shazam_to_tidal.py build-shared
+  ```
 
-### 3. Put the Shortcut on your iPhone
+- **Test the setup page locally.** This serves `docs/` at
+  `http://localhost:8765/callback`, which must be a redirect URI on the app:
 
-1. If you've imported an earlier version, delete every "Shazam to Tidal"
-   copy in the Shortcuts app first (including "… 1", "… 2"). Importing a
-   shortcut with the same name keeps both even if you pick Replace.
-2. AirDrop `Shazam to Tidal.shortcut` to your iPhone (or double-click it on
-   the Mac; Shortcuts syncs it to the phone over iCloud).
-3. Tap **Add Shortcut**.
-4. Run it once from the Shortcuts app while music plays. Allow microphone
-   access, and choose **Always Allow** when it asks to connect to
-   `auth.tidal.com` and `openapi.tidal.com`.
+  ```bash
+  python3 shazam_to_tidal.py serve
+  ```
 
-### 4. Map the Action button
+- **Test the Shortcut without listening.** `build-shared --test` (or
+  `build --test`) makes a variant that takes the search text as input and
+  posts a "TEST OK" or "TEST FAILED" notification. Add it on the Mac, paste a
+  setup code, then run it and check the notification and the playlist:
 
-Settings → **Action Button** → swipe to **Shortcut** → choose
-**Shazam to Tidal**.
+  ```bash
+  shortcuts run "HeardIt Shared Test" --input-path query.txt
+  ```
+
+  Delete the test Shortcut afterwards: it holds your setup code.
+
+- **The TIDAL app** needs the redirect URI `https://jzebra.github.io/heardit/`
+  and the privacy policy URL `https://jzebra.github.io/heardit/privacy.html`.
+- **Branding:** TIDAL's guidelines require TIDAL attribution with a link back
+  to tidal.com (the page footer has it) and no TIDAL marks in the app's name.
+  If you add the official TIDAL logo, get it from TIDAL's brand resources.
 
 ## Notes
 
 - **Matching:** iOS's recognition doesn't expose the song's ISRC, so the
-  Shortcut searches Tidal for "Title Artist" and takes the top track. This is
+  Shortcut searches TIDAL for "Title Artist" and takes the top track. This is
   right almost every time. Edge cases are live versions or tracks that aren't
-  on Tidal ("Not found on Tidal" notification).
+  on TIDAL ("Not found on TIDAL" notification).
 - **Duplicates** are skipped. Recognising the same song twice won't add it twice.
-- **Security:** the Shortcut file and `config.json` contain a Tidal refresh
-  token with access to your playlists. Don't share them. To revoke access,
-  disable or delete the app in the Tidal developer dashboard.
-- **Changing playlist:** run `setup` again (it reuses your Client ID), then
-  delete the old Shortcut, import the new one, and re-pick it for the Action
-  button.
+- **Re-importing:** adding a shortcut with the same name keeps both copies
+  even if you pick Replace. Delete the old one first, then re-pick it for the
+  Action button.
+- **Security:** a setup code, a personal `HeardIt.shortcut` and `config.json`
+  all contain a TIDAL refresh token with access to your playlists. Don't share
+  them. (`config.json` and personal `.shortcut` files are gitignored.)
 - **Debugging:** `python3 shazam_to_tidal.py add "Title Artist"` sends the
   exact requests the Shortcut sends. If it works there but not on the phone,
   the notification text says which step failed.
-- `python3 shazam_to_tidal.py build` regenerates the Shortcut from
-  `config.json` without logging in again.

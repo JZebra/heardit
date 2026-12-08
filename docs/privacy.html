@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="referrer" content="no-referrer">
+<title>HeardIt privacy policy</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main class="prose">
+  <header>
+    <h1>Privacy policy</h1>
+    <p>HeardIt · Effective December 8, 2026</p>
+  </header>
+
+  <p><b>Short version:</b> HeardIt has no server and collects nothing. Your TIDAL login stays on your own iPhone, and HeardIt only talks to TIDAL on your behalf to search for songs and add them to the playlist you chose.</p>
+
+  <h2>What HeardIt is</h2>
+  <p>HeardIt is a free, open-source personal project made of two parts: a setup page (this website) and an iPhone shortcut that runs in Apple's Shortcuts app. It is not affiliated with or endorsed by TIDAL or Apple. The source code is public at <a href="https://github.com/JZebra/heardit">github.com/JZebra/heardit</a>, so you can check everything described here.</p>
+
+  <h2>The setup page</h2>
+  <ul>
+    <li><b>Signing in.</b> You sign in on TIDAL's own login page. HeardIt never sees your password. TIDAL then gives the page a login token for the permissions listed below.</li>
+    <li><b>What the page reads from TIDAL:</b> your account's country (so searches match your region's catalogue) and the names of your playlists (so you can pick one). If you ask for a new playlist, the page creates it in your account.</li>
+    <li><b>Your setup code</b> is built inside your browser. It contains your TIDAL login token, the chosen playlist's ID and name, your country, and HeardIt's public app ID. It is shown to you and never sent anywhere else.</li>
+    <li><b>Storage:</b> during login the page keeps one random value in your browser's session storage to complete the sign-in securely. It is deleted as soon as you come back from TIDAL. There are no cookies, analytics, ads, trackers or third-party scripts.</li>
+    <li><b>Hosting:</b> the page is served by GitHub Pages. GitHub may log technical request data such as IP addresses, as described in the <a href="https://docs.github.com/site-policy/privacy-policies/github-general-privacy-statement">GitHub privacy statement</a>. HeardIt has no access to those logs.</li>
+  </ul>
+
+  <h2>The shortcut on your iPhone</h2>
+  <ul>
+    <li><b>Listening.</b> The shortcut uses iOS's built-in Music Recognition, provided by Apple's Shazam. Apple processes the audio under <a href="https://www.apple.com/legal/privacy/">Apple's privacy policy</a>. HeardIt never receives any audio.</li>
+    <li><b>Talking to TIDAL.</b> After a song is recognised, the shortcut sends its title and artist to TIDAL's search, then adds the top match to your chosen playlist. These requests go straight from your iPhone to TIDAL.</li>
+    <li><b>Where your setup code lives:</b> only inside the shortcut on your device. If you sync shortcuts with iCloud, Apple stores it in your iCloud account along with your other shortcuts.</li>
+  </ul>
+
+  <h2>TIDAL permissions requested</h2>
+  <ul>
+    <li><b>playlists.read</b>: list your playlists so you can pick one.</li>
+    <li><b>playlists.write</b>: create the playlist if needed and add recognised songs to it.</li>
+    <li><b>search.read</b>: search TIDAL for the recognised song.</li>
+    <li><b>user.read</b>: read your account's country. This permission also covers other account details such as your email address; HeardIt does not read or use them.</li>
+  </ul>
+  <p>TIDAL processes your account data under the <a href="https://tidal.com/privacy">TIDAL privacy policy</a>.</p>
+
+  <h2>What the developer receives</h2>
+  <p>Nothing. The developer does not receive your setup code, login token, playlists, recognised songs, listening history or any other personal information, and keeps no database.</p>
+
+  <h2>Removing HeardIt</h2>
+  <p>Delete the HeardIt shortcut from the Shortcuts app. That deletes the only copy of your setup code. The playlist stays in your TIDAL account until you delete it. If you think your setup code was shared by mistake, contact TIDAL support about your account's sessions, and let the developer know.</p>
+
+  <h2>Children</h2>
+  <p>HeardIt is not directed at children under 13.</p>
+
+  <h2>Changes</h2>
+  <p>If this policy changes, the new version will be posted on this page with a new effective date. The full history is in the public source repository.</p>
+
+  <h2>Contact</h2>
+  <p>Questions or concerns: open an issue at <a href="https://github.com/JZebra/heardit/issues">github.com/JZebra/heardit/issues</a>.</p>
+
+  <footer>
+    <p><a href="./">Back to HeardIt setup</a> · Works with <a class="tidal" href="https://tidal.com" rel="noopener">TIDAL</a></p>
+  </footer>
+</main>
+</body>
+</html>
