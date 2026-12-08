@@ -114,4 +114,5 @@ with your own app's values built in:
   them. (`config.json` and personal `.shortcut` files are gitignored.)
 - **Debugging:** `python3 shazam_to_tidal.py add "Title Artist"` sends the
   exact requests the Shortcut sends. If it works there but not on the phone,
-  the notification text says which step failed.
+  the notification text says which step failed. With no song given, `add`
+  puts a test song in your playlist (it isn't removed afterwards).

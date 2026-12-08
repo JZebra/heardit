@@ -61,6 +61,9 @@ SHORTCUT_PATH = HERE / (SHORTCUT_NAME + ".shortcut")              # personal, gi
 SHARED_SHORTCUT_PATH = HERE / "docs" / (APP_NAME + ".shortcut")   # generic, committed
 # Settings the Shortcut needs; also the keys of the setup code's JSON.
 CONFIG_KEYS = ("client_id", "refresh_token", "playlist_id", "playlist_name", "country")
+# What `add` adds when given no song. Never named in its output, and not removed.
+TEST_SONG = "Never Gonna Give You Up Rick Astley"
+TEST_NOTICE = "Adding a test song to the playlist"
 
 
 # --------------------------------------------------------------------------
@@ -411,6 +414,7 @@ def build_shortcut_plist(cfg=None, shared=False, test=False):
     # 2. What to search for: the recognised song, or (test) the input text.
     query = new_uuid()
     if test:
+        acts.append(notify(TEST_NOTICE))
         acts.append(action("gettext", UUID=query, WFTextActionText=text({"Type": "ExtensionInput"})))
         label = (out(query, "Text"),)
     else:
@@ -483,7 +487,7 @@ def build_shortcut_plist(cfg=None, shared=False, test=False):
     acts += fail("Couldn't add to TIDAL", out(add, "Contents of URL"))
     acts.append(action("conditional", GroupingIdentifier=gid, WFControlFlowMode=1))
     if test:
-        acts.append(notify(("TEST OK: added to ", V["playlist_name"]), *label))
+        acts.append(notify(("TEST OK: test song added to ", V["playlist_name"])))
         acts.append(stop_and_output("ADDED ", track_id, " to ", V["playlist_name"], " | ",
                                     out(add, "Contents of URL")))
     else:
@@ -571,21 +575,33 @@ def cmd_setup(args):
     print("\nDone. Shortcut written to:\n  %s\n" % path)
     print("Next: AirDrop that file to your iPhone, tap 'Add Shortcut', then set")
     print("Settings > Action Button > Shortcut > '%s'." % SHORTCUT_NAME)
-    print("\nTest without the phone:  python3 shazam_to_tidal.py add \"Mr. Brightside The Killers\"")
+    print("\nTest without the phone (adds a test song):  python3 shazam_to_tidal.py add")
     if sys.platform == "darwin":
         subprocess.run(["open", "-R", str(path)])
 
 
+def mac_notify(message):
+    if sys.platform == "darwin":
+        subprocess.run(["osascript", "-e", "display notification %s with title %s"
+                        % (json.dumps(message), json.dumps(APP_NAME))], capture_output=True)
+
+
 def cmd_add(args):
     cfg = load_config()
+    surprise = args.query is None
+    query = TEST_SONG if surprise else args.query
+    if surprise:
+        print(TEST_NOTICE)
+        mac_notify(TEST_NOTICE)
     token = access_token(cfg)
-    tid, title = search_track(token, args.query, cfg["country"])
+    tid, title = search_track(token, query, cfg["country"])
     if not tid:
-        sys.exit("Not found on Tidal: %s" % args.query)
+        sys.exit("Not found on TIDAL: %s" % ("the test song" if surprise else query))
     status, doc = add_to_playlist(token, cfg["playlist_id"], tid)
     skipped = ((doc or {}).get("meta") or {}).get("skipped")
-    print("%s track %s (%s) -> playlist '%s' [HTTP %s]" % (
-        "Already in" if skipped else "Added", tid, title, cfg["playlist_name"], status))
+    what = "the test song" if surprise else "track %s (%s)" % (tid, title)
+    print("%s %s -> playlist '%s' [HTTP %s]" % (
+        "Already had" if skipped else "Added", what, cfg["playlist_name"], status))
 
 
 def cmd_build(args):
@@ -639,7 +655,8 @@ def main():
     s.add_argument("--playlist", help="playlist name to use or create (otherwise prompted)")
     s.set_defaults(func=cmd_setup)
     a = sub.add_parser("add", help="search Tidal and add the top hit (test)")
-    a.add_argument("query")
+    a.add_argument("query", nargs="?",
+                   help='"Title Artist" to search for (default: a surprise test song)')
     a.set_defaults(func=cmd_add)
     b = sub.add_parser("build", help="rebuild your personal .shortcut from config.json")
     b.add_argument("--test", action="store_true", help="text-input variant for `shortcuts run`")
