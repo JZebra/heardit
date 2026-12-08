@@ -1,0 +1,4 @@
+# Contains your Tidal refresh token — never commit or share
+config.json
+*.shortcut
+__pycache__/
